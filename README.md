@@ -58,6 +58,7 @@ Operation type is inferred from the JSON shape (no `type` field). Priority: `typ
 ```
 
 - `to` omitted → contract deployment. `value` defaults to `"0x0"`.
+- `to` may be an **Ethereum name** instead of a 0x address: `.eth` ([ENS](https://ens.domains)), `.wei` ([Wei Name Service](https://wei.domains)), or `.gwei` ([Gwei Name Service](https://gwei.domains)) — e.g. `"to": "vitalik.eth"`. The page resolves the name on Ethereum mainnet (via [ethereum-names](https://github.com/1001-digital/ethereum-names)), shows the name alongside the resolved address in the summary, and refuses to sign if the name doesn't resolve.
 - `gas` / `maxFeePerGas` / `maxPriorityFeePerGas` optional — estimated browser-side (EIP-1559 / type-2 only). Fee estimation degrades gracefully if the wallet's RPC lacks `eth_maxPriorityFeePerGas`.
 - The page shows the user a plain-English summary **derived from the transaction data itself** (ERC-7730 clear signing where available, otherwise decoded function + token info) — the requester cannot supply or override this text. Always confirm in your wallet.
 

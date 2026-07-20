@@ -31,6 +31,13 @@ function parseTimeoutMs(args) {
   return seconds * 1000;
 }
 
+// Recipient names: ENS (.eth) plus the Wei (.wei) and Gwei (.gwei) name
+// services. One source pattern so CLI validation and the in-page helper
+// (awsIsNameLike, injected via DECODE_HELPERS_JS) can never disagree.
+// Labels exclude whitespace, dots, and HTML-special chars.
+export const NAME_PATTERN_SRC = '^[^\\s.<>"&]+(\\.[^\\s.<>"&]+)*\\.(eth|wei|gwei)$';
+const NAME_RE = new RegExp(NAME_PATTERN_SRC, 'i');
+
 export function parseRequest(argv) {
   // The request JSON is the first argument that isn't a --flag. Skip the value
   // that follows a space-form `--timeout <seconds>` so it isn't mistaken for it.
@@ -78,6 +85,17 @@ export function parseRequest(argv) {
   // Default value for sendTransaction
   if (_type === 'sendTransaction' && req.value === undefined) {
     req.value = '0x0';
+  }
+
+  // `to` may be an Ethereum name (.eth/.wei/.gwei) instead of a 0x address;
+  // the page resolves it before anything is signed. Lowercase so resolution
+  // and display are consistent; reject anything that is neither shape.
+  if (_type === 'sendTransaction' && typeof req.to === 'string' && !req.to.startsWith('0x')) {
+    const name = req.to.trim().toLowerCase();
+    if (!NAME_RE.test(name)) {
+      throw new Error(`"to" must be a 0x address or a name ending in .eth, .wei, or .gwei (got "${req.to}")`);
+    }
+    req.to = name;
   }
 
   return req;
@@ -349,6 +367,7 @@ export function stopTunnel(deps = {}) {
 
 export const DECODE_HELPERS_JS = `
 function awsTrunc(a){ return a ? a.slice(0,6) + '\\u2026' + a.slice(-4) : '\\u2014'; }
+function awsIsNameLike(v){ return /${NAME_PATTERN_SRC}/i.test(String(v||'')); }
 function awsFormatAmount(rawDecimal, decimals){
   const d = BigInt(decimals||0); const neg = String(rawDecimal).startsWith('-');
   let v = BigInt(neg ? String(rawDecimal).slice(1) : rawDecimal);
@@ -588,6 +607,31 @@ const CHAIN_META = ${JSON.stringify(CHAINS).replace(/<\/script>/gi, '<\\/script>
 // ── Pure decode helpers (shared with node tests) ────────────────────────────
 ${DECODE_HELPERS_JS}
 
+// ── Name resolution (.eth / .wei / .gwei recipients) ────────────────────────
+// REQUEST.to may be an Ethereum name; it must resolve to an address before
+// anything is signed. ENS (.eth), the Wei Name Service (.wei) and the Gwei
+// Name Service (.gwei) all live on Ethereum mainnet, so resolution always
+// happens there regardless of the transaction's chain. Failure BLOCKS
+// signing — we never fall back to sending to an unresolved string.
+const RECIPIENT_NAME =
+  REQUEST._type === 'sendTransaction' && awsIsNameLike(REQUEST.to) ? REQUEST.to : null;
+
+let recipientPromise = null;
+function recipientReady() {
+  if (!RECIPIENT_NAME || /^0x[0-9a-fA-F]{40}$/.test(REQUEST.to)) return Promise.resolve();
+  if (!recipientPromise) {
+    recipientPromise = (async () => {
+      const { createEthereumNames } = await import('https://esm.sh/@1001-digital/ethereum-names@0.3.0');
+      const addr = await createEthereumNames().resolve(RECIPIENT_NAME);
+      if (!addr || !/^0x[0-9a-fA-F]{40}$/.test(addr)) {
+        throw new Error('no address is registered for this name');
+      }
+      REQUEST.to = addr;
+    })().catch(e => { recipientPromise = null; throw e; }); // failed attempt → retryable
+  }
+  return recipientPromise;
+}
+
 // ── Helpers ────────────────────────────────────────────────────────────────
 const setState = s => { document.body.dataset.state = s; };
 const hex = n  => '0x' + n.toString(16);
@@ -630,6 +674,7 @@ function txDataText() {
   const meta = CHAIN_META[REQUEST.chainId] || {};
   const out = { chainId: REQUEST.chainId, chain: meta.name || \`Chain \${REQUEST.chainId}\` };
   if (REQUEST._type === 'sendTransaction') {
+    if (RECIPIENT_NAME) out.toName = RECIPIENT_NAME;
     if (REQUEST.to) out.to = REQUEST.to;
     out.value = REQUEST.value || '0x0';
     out.valueEth = formatEther(REQUEST.value) + ' ' + (meta.symbol || 'ETH');
@@ -664,6 +709,14 @@ async function onConnect() {
   const btn = document.getElementById('btn');
   btn.disabled = true;
   try {
+    // A named recipient must be resolved before the wallet sees the tx.
+    // Init already tried; this path retries after a failed first attempt.
+    if (RECIPIENT_NAME && !/^0x/.test(REQUEST.to)) {
+      btn.innerHTML = \`<span class="spinner"></span>Resolving \${esc(RECIPIENT_NAME)}…\`;
+      await recipientReady();
+      refreshRequestViews();
+      btn.textContent = 'Connect Wallet';
+    }
     const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
     const account = accounts[0];
     const currentChainHex = await window.ethereum.request({ method: 'eth_chainId' });
@@ -841,7 +894,10 @@ function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').rep
 function showWhat(title, fields) {
   if (title) document.getElementById('headline').textContent = title;
   const meta = CHAIN_META[REQUEST.chainId] || {};
-  const rows = [{ label: 'Chain', value: meta.name || ('Chain ' + REQUEST.chainId) }, ...fields];
+  const rows = [{ label: 'Chain', value: meta.name || ('Chain ' + REQUEST.chainId) }];
+  // Show the recipient name next to the address it resolved to, on every path.
+  if (RECIPIENT_NAME) rows.push({ label: 'Name', value: RECIPIENT_NAME });
+  rows.push(...fields);
   if (REQUEST._type === 'sendTransaction' && REQUEST.gas)
     rows.push({ label: 'Gas limit', value: Number(BigInt(REQUEST.gas)).toLocaleString() });
   const isAddr = v => /^0x[0-9a-fA-F]{40}$/.test(String(v));
@@ -978,7 +1034,7 @@ async function renderWhatThisDoes() {
   if (!data || data.length < 10) {
     const sym = (CHAIN_META[REQUEST.chainId] || {}).symbol || 'ETH';
     const amt = awsFormatAmount(BigInt(value || '0x0').toString(), 18) + ' ' + sym;
-    if (to) showWhat('Send ' + amt + ' to ' + awsTrunc(to), [{ label: 'To', value: to }, { label: 'Amount', value: amt }]);
+    if (to) showWhat('Send ' + amt + ' to ' + (RECIPIENT_NAME || awsTrunc(to)), [{ label: 'To', value: to }, { label: 'Amount', value: amt }]);
     return;
   }
 
@@ -1077,11 +1133,30 @@ if (copyAllBtn) copyAllBtn.addEventListener('click', e => copyText(txDataText(),
 if (AUTO_TUNNEL) startTunnel();
 
 // ── Init ───────────────────────────────────────────────────────────────────
+function refreshRequestViews() {
+  renderWhatThisDoes().catch(() => {});
+  document.getElementById('raw-tx').textContent = txDataText();
+}
+
+async function initPage() {
+  const btn = document.getElementById('btn');
+  if (RECIPIENT_NAME) {
+    btn.disabled = true;
+    btn.innerHTML = \`<span class="spinner"></span>Resolving \${esc(RECIPIENT_NAME)}…\`;
+    try {
+      await recipientReady();
+    } catch (e) {
+      showError('Could not resolve "' + RECIPIENT_NAME + '": ' + (e.message || e));
+    }
+    btn.disabled = false;
+    btn.textContent = 'Connect Wallet';
+  }
+  refreshRequestViews();
+}
+
 if (!window.ethereum) {
   setState('no-wallet');
 } else {
-  renderWhatThisDoes().catch(() => {});
-  document.getElementById('raw-tx').textContent = txDataText();
   document.getElementById('btn').addEventListener('click', onConnect);
   document.getElementById('retry-btn').addEventListener('click', () => {
     setState('ready');
@@ -1089,6 +1164,7 @@ if (!window.ethereum) {
     document.getElementById('btn').textContent = 'Connect Wallet';
     document.getElementById('btn').onclick = onConnect;
   });
+  initPage();
 }
 </script>
 </body>
@@ -1129,6 +1205,11 @@ OPTIONS
 
 The request JSON is a single argument. Operation type is inferred:
   typedData → eth_signTypedData_v4 · message → personal_sign · otherwise → eth_sendTransaction
+
+For transactions, "to" may be an Ethereum name instead of a 0x address:
+.eth (ENS), .wei (Wei Name Service), or .gwei (Gwei Name Service). The page
+resolves it on Ethereum mainnet, shows the name next to the resolved address,
+and refuses to sign if the name does not resolve.
 
 Cross-device tunnels are REUSED across invocations (recorded in
 ~/.request-wallet-sign/state.json) so signing many transactions does not create

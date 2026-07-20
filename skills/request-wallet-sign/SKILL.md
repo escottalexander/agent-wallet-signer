@@ -68,7 +68,13 @@ All numeric on-chain fields are **hex strings** (wei, gas), not decimals.
   "value": "0x2386f26fc10000" }
 ```
 
-- `to`: recipient or contract. Omit `to` for a contract deployment.
+- `to`: recipient or contract. Omit `to` for a contract deployment. May be an
+  **Ethereum name** ending in `.eth` (ENS), `.wei` (Wei Name Service), or
+  `.gwei` (Gwei Name Service) instead of a 0x address — e.g.
+  `"to": "vitalik.eth"`. The page resolves the name on Ethereum mainnet, shows
+  the user both the name and the resolved address, and refuses to sign if the
+  name does not resolve. Prefer passing the name through when the user gave you
+  one; do not resolve it yourself.
 - `value`: amount in **wei as hex** (default `"0x0"`). 0.01 ETH = `10^16` wei = `0x2386f26fc10000`.
 - `data`: calldata hex for contract calls (e.g. an ERC-20 `transfer`/`approve`). The page decodes and shows it to the user.
 - `gas`, `maxFeePerGas`, `maxPriorityFeePerGas`: **optional** hex — the page estimates them if omitted. Only EIP-1559 (type-2) is supported; do not send `gasPrice`.

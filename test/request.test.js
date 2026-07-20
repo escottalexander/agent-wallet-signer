@@ -125,6 +125,33 @@ test('parseRequest ignores the --timeout value in space form', () => {
   assert.equal(req.chainId, 1);
 });
 
+test('parseRequest accepts a .eth name as "to" and lowercases it', () => {
+  const req = parseRequest(['n', 's', JSON.stringify({ chainId: 1, to: 'Vitalik.ETH' })]);
+  assert.equal(req.to, 'vitalik.eth');
+  assert.equal(req._type, 'sendTransaction');
+});
+
+test('parseRequest accepts .wei and .gwei names as "to"', () => {
+  assert.equal(parseRequest(['n', 's', JSON.stringify({ chainId: 1, to: 'z0r0z.wei' })]).to, 'z0r0z.wei');
+  assert.equal(parseRequest(['n', 's', JSON.stringify({ chainId: 1, to: 'jalil.gwei' })]).to, 'jalil.gwei');
+});
+
+test('parseRequest accepts a subdomain name as "to"', () => {
+  assert.equal(parseRequest(['n', 's', JSON.stringify({ chainId: 1, to: 'pay.alice.eth' })]).to, 'pay.alice.eth');
+});
+
+test('parseRequest rejects a "to" that is neither 0x address nor supported name', () => {
+  assert.throws(() => parseRequest(['n', 's', JSON.stringify({ chainId: 1, to: 'bob.xyz' })]), /\.eth, \.wei, or \.gwei/);
+  assert.throws(() => parseRequest(['n', 's', JSON.stringify({ chainId: 1, to: 'not a name' })]), /\.eth, \.wei, or \.gwei/);
+  assert.throws(() => parseRequest(['n', 's', JSON.stringify({ chainId: 1, to: '.eth' })]), /\.eth, \.wei, or \.gwei/);
+});
+
+test('parseRequest leaves names alone for non-transaction ops', () => {
+  const req = parseRequest(['n', 's', JSON.stringify({ chainId: 1, message: 'hi', to: 'whatever' })]);
+  assert.equal(req._type, 'personalSign');
+  assert.equal(req.to, 'whatever');
+});
+
 test('parseRequest preserves an EIP-7702 authorizationList', () => {
   const auth = [{ chainId: 1, address: '0xdele', nonce: 0, yParity: 0, r: '0x', s: '0x' }];
   const req = parseRequest(['n', 's', JSON.stringify({ chainId: 1, to: '0xabc', authorizationList: auth })]);

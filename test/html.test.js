@@ -174,6 +174,21 @@ test('HTML auto-starts tunnel only when opts.autoTunnel is set', () => {
   assert.ok(buildHtml(makeReq(), 3000, null).includes('AUTO_TUNNEL = false'));
 });
 
+test('HTML resolves named recipients via the pinned ethereum-names library', () => {
+  const html = buildHtml(makeReq({ to: 'vitalik.eth' }), 3000);
+  assert.ok(html.includes('"to":"vitalik.eth"'));                       // name reaches the page
+  assert.ok(html.includes('@1001-digital/ethereum-names@'));            // pinned resolver import
+  assert.ok(html.includes('recipientReady'));                           // signing gated on resolution
+  assert.ok(html.includes('Resolving'));                                // button feedback while resolving
+});
+
+test('HTML shows the recipient name in the summary and raw tx', () => {
+  const html = buildHtml(makeReq({ to: 'jalil.gwei' }), 3000);
+  assert.ok(html.includes('RECIPIENT_NAME'));
+  assert.ok(html.includes("label: 'Name', value: RECIPIENT_NAME"));     // summary row
+  assert.ok(html.includes('out.toName = RECIPIENT_NAME'));              // raw tx / copy-all
+});
+
 test('HTML fee estimation falls back when eth_maxPriorityFeePerGas unavailable', () => {
   const html = buildHtml(makeReq(), 3000);
   // The priority-fee call must be wrapped so an unsupported method degrades gracefully

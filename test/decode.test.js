@@ -3,13 +3,28 @@ import assert from 'node:assert/strict';
 import { DECODE_HELPERS_JS } from '../bin/index.js';
 
 const H = new Function(DECODE_HELPERS_JS + `
-  return { awsTrunc, awsFormatAmount, awsIsUnlimited, awsParseSignature,
+  return { awsTrunc, awsFormatAmount, awsIsUnlimited, awsParseSignature, awsIsNameLike,
            awsPlaceholderTitle, awsDescriptorIndexUrl, awsFormatDescriptorField, awsDescribeCall };`)();
 
 test('awsFormatAmount applies decimals and trims zeros', () => {
   assert.equal(H.awsFormatAmount('1500000', 6), '1.5');
   assert.equal(H.awsFormatAmount('1000000000000000000', 18), '1');
   assert.equal(H.awsFormatAmount('0', 18), '0');
+});
+
+test('awsIsNameLike detects .eth/.wei/.gwei names only', () => {
+  assert.equal(H.awsIsNameLike('vitalik.eth'), true);
+  assert.equal(H.awsIsNameLike('z0r0z.wei'), true);
+  assert.equal(H.awsIsNameLike('jalil.gwei'), true);
+  assert.equal(H.awsIsNameLike('pay.alice.eth'), true);
+  assert.equal(H.awsIsNameLike('Vitalik.ETH'), true); // case-insensitive
+  assert.equal(H.awsIsNameLike('0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045'), false);
+  assert.equal(H.awsIsNameLike('bob.xyz'), false);
+  assert.equal(H.awsIsNameLike('has space.eth'), false);
+  assert.equal(H.awsIsNameLike('<img>.eth'), false);
+  assert.equal(H.awsIsNameLike('.eth'), false);
+  assert.equal(H.awsIsNameLike(''), false);
+  assert.equal(H.awsIsNameLike(null), false);
 });
 
 test('awsIsUnlimited flags near-max approvals', () => {
