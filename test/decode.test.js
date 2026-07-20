@@ -3,13 +3,18 @@ import assert from 'node:assert/strict';
 import { DECODE_HELPERS_JS } from '../bin/index.js';
 
 const H = new Function(DECODE_HELPERS_JS + `
-  return { awsTrunc, awsFormatAmount, awsIsUnlimited, awsParseSignature, awsIsNameLike,
+  return { awsTrunc, awsTruncLong, awsFormatAmount, awsIsUnlimited, awsParseSignature, awsIsNameLike,
            awsPlaceholderTitle, awsDescriptorIndexUrl, awsFormatDescriptorField, awsDescribeCall };`)();
 
 test('awsFormatAmount applies decimals and trims zeros', () => {
   assert.equal(H.awsFormatAmount('1500000', 6), '1.5');
   assert.equal(H.awsFormatAmount('1000000000000000000', 18), '1');
   assert.equal(H.awsFormatAmount('0', 18), '0');
+});
+
+test('awsTruncLong keeps 10 leading + 8 trailing chars on one line', () => {
+  assert.equal(H.awsTruncLong('0xae7ab96520DE3A18E5e111B5EaAb095312D7fE84'), '0xae7ab965\u202612D7fE84');
+  assert.equal(H.awsTruncLong(null), '\u2014');
 });
 
 test('awsIsNameLike detects .eth/.wei/.gwei names only', () => {

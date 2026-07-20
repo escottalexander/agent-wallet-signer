@@ -367,6 +367,9 @@ export function stopTunnel(deps = {}) {
 
 export const DECODE_HELPERS_JS = `
 function awsTrunc(a){ return a ? a.slice(0,6) + '\\u2026' + a.slice(-4) : '\\u2014'; }
+// Longer middle-truncation for table rows: enough leading/trailing characters
+// to compare against another source, short enough to never wrap a line.
+function awsTruncLong(a){ return a ? a.slice(0,10) + '\\u2026' + a.slice(-8) : '\\u2014'; }
 function awsIsNameLike(v){ return /${NAME_PATTERN_SRC}/i.test(String(v||'')); }
 function awsFormatAmount(rawDecimal, decimals){
   const d = BigInt(decimals||0); const neg = String(rawDecimal).startsWith('-');
@@ -479,6 +482,12 @@ export function buildHtml(req, port, networkUrl, opts = {}) {
     .decode-row { display: flex; gap: 1rem; padding: 0.15rem 0; }
     .decode-key { color: #64748b; min-width: 80px; flex-shrink: 0; }
     .decode-val { color: #93c5fd; word-break: break-all; }
+    /* Addresses render as blockie + middle-truncated text on a single line;
+       the full address is in the title tooltip, the copy button, and Details. */
+    .decode-val.addr { display: inline-flex; align-items: center; gap: 0.4rem;
+                       white-space: nowrap; word-break: normal; }
+    .blockie { width: 16px; height: 16px; border-radius: 3px; flex-shrink: 0;
+               image-rendering: pixelated; }
     .copy-mini { width: auto; background: none; border: none; color: #64748b; cursor: pointer;
                  padding: 0 0 0 0.35rem; font-size: 0.8rem; vertical-align: baseline; }
     .copy-mini:hover { color: #60a5fa; opacity: 1; }
@@ -888,6 +897,51 @@ async function sign(account) {
 // final backstop.
 function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 
+// Canonical ethereum/blockies identicon (8×8 grid, seeded with the lowercased
+// address), rendered to a cached data URI. Matches the icons Etherscan and
+// wallets derive for the same address, so the user can visually confirm the
+// address is the one they expect.
+const BLOCKIE_CACHE = {};
+function blockieDataUri(address) {
+  const seed = String(address).toLowerCase();
+  if (BLOCKIE_CACHE[seed]) return BLOCKIE_CACHE[seed];
+  const randseed = new Array(4).fill(0);
+  for (let i = 0; i < seed.length; i++)
+    randseed[i % 4] = ((randseed[i % 4] << 5) - randseed[i % 4]) + seed.charCodeAt(i);
+  const rand = () => {
+    const t = randseed[0] ^ (randseed[0] << 11);
+    randseed[0] = randseed[1]; randseed[1] = randseed[2]; randseed[2] = randseed[3];
+    randseed[3] = (randseed[3] ^ (randseed[3] >> 19) ^ t ^ (t >> 8));
+    return (randseed[3] >>> 0) / ((1 << 31) >>> 0);
+  };
+  const color = () => {
+    const h = Math.floor(rand() * 360);
+    const s = (rand() * 60 + 40) + '%';
+    const l = ((rand() + rand() + rand() + rand()) * 25) + '%';
+    return 'hsl(' + h + ',' + s + ',' + l + ')';
+  };
+  const fg = color(), bg = color(), spot = color();
+  const size = 8, scale = 4;
+  const cells = [];
+  for (let y = 0; y < size; y++) {
+    let row = [];
+    for (let x = 0; x < size / 2; x++) row[x] = Math.floor(rand() * 2.3);
+    row = row.concat(row.slice().reverse());
+    for (const v of row) cells.push(v);
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size * scale;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  cells.forEach((v, i) => {
+    if (!v) return;
+    ctx.fillStyle = v === 1 ? fg : spot;
+    ctx.fillRect((i % size) * scale, Math.floor(i / size) * scale, scale, scale);
+  });
+  return (BLOCKIE_CACHE[seed] = canvas.toDataURL());
+}
+
 // Single combined section: headline (the plain-English action) on top, then one
 // detail table — Chain once, recipient once (copyable), amount once, danger
 // flags, and gas if explicitly provided. No duplicated rows.
@@ -897,6 +951,19 @@ function showWhat(title, fields) {
   const rows = [{ label: 'Chain', value: meta.name || ('Chain ' + REQUEST.chainId) }];
   // Show the recipient name next to the address it resolved to, on every path.
   if (RECIPIENT_NAME) rows.push({ label: 'Name', value: RECIPIENT_NAME });
+  // For contract calls, the call target and any attached native value are the
+  // highest-stakes facts — pin them above the decoded arguments so an address
+  // argument (e.g. a zero-address referral) can never read as the recipient.
+  // Plain native sends and EIP-7702 paths supply their own recipient rows.
+  if (REQUEST._type === 'sendTransaction' && REQUEST.to
+      && REQUEST.data && REQUEST.data.length >= 10
+      && !(Array.isArray(REQUEST.authorizationList) && REQUEST.authorizationList.length)) {
+    rows.push({ label: 'Contract', value: REQUEST.to });
+    if (BigInt(REQUEST.value || '0x0') > 0n) {
+      const sym = meta.symbol || 'ETH';
+      rows.push({ label: 'Sending', value: formatEther(REQUEST.value) + ' ' + sym });
+    }
+  }
   rows.push(...fields);
   if (REQUEST._type === 'sendTransaction' && REQUEST.gas)
     rows.push({ label: 'Gas limit', value: Number(BigInt(REQUEST.gas)).toLocaleString() });
@@ -904,11 +971,17 @@ function showWhat(title, fields) {
   const el = document.getElementById('what');
   el.style.display = 'block';
   el.innerHTML = rows.map(f => {
-    const addr = isAddr(f.value);
-    const copyBtn = addr ? ' <button class="copy-mini" data-copy="' + esc(String(f.value)) + '" title="Copy address">⧉</button>' : '';
+    const danger = f.danger ? ' style="color:#fca5a5"' : '';
+    if (isAddr(f.value)) {
+      const full = String(f.value);
+      return '<div class="decode-row"><span class="decode-key">' + esc(f.label) + '</span>' +
+             '<span class="decode-val addr"' + danger + ' title="' + esc(full) + '">' +
+             '<img class="blockie" src="' + blockieDataUri(full) + '" alt=""/>' +
+             esc(awsTruncLong(full)) +
+             ' <button class="copy-mini" data-copy="' + esc(full) + '" title="Copy address">⧉</button></span></div>';
+    }
     return '<div class="decode-row"><span class="decode-key">' + esc(f.label) + '</span>' +
-           '<span class="decode-val"' + (f.danger ? ' style="color:#fca5a5"' : '') + '>' +
-           esc(String(f.value)) + copyBtn + '</span></div>';
+           '<span class="decode-val"' + danger + '>' + esc(String(f.value)) + '</span></div>';
   }).join('');
   el.querySelectorAll('.copy-mini').forEach(b => b.addEventListener('click', () => copyText(b.dataset.copy, b)));
 }
@@ -1063,8 +1136,9 @@ async function renderWhatThisDoes() {
   const desc = awsDescribeCall({ signature, args, symbol: meta.symbol, decimals: meta.decimals });
   if (desc) { showWhat(desc.title, desc.fields); return; }
 
-  // 3) Generic decoded call
-  showWhat('Calls ' + name + '()', types.map((t, i) => ({ label: t, value: String(args[i] != null ? args[i] : '?') })));
+  // 3) Generic decoded call — label rows as arguments, not bare types, so an
+  // address-typed arg is not mistaken for the transaction recipient.
+  showWhat('Calls ' + name + '()', types.map((t, i) => ({ label: 'arg ' + (i + 1) + ' (' + t + ')', value: String(args[i] != null ? args[i] : '?') })));
 }
 
 // ── Cross-device tunnel + copy buttons (work regardless of wallet state) ─────
